@@ -52,10 +52,12 @@ host does this pointer name". Resolve the pointer, then hand the real host to
 | 3 | `curl` + grep `window.playlist` | JW Player hosts (noodlemagazine, nmcorp) |
 | 4 | browser → JSON-LD `contentUrl` | eporner and similar metadata-rich pages |
 | 5 | browser → iframe → `<video>` src | everything else / JS-only players |
+| 6 | browser → network log → JSON feed endpoint | SPA/feed pages: `<video>` tags carrying a `poster` but no `src` |
 
 Escalate only when the cheaper step returns nothing. The browser is the last
 resort, not the first move — it costs seconds per link and fails on hosts that
-403 the tool.
+403 the tool. The one exception is an **SPA feed** (step 6): there the network log
+is the only route that works, so go to it directly instead of scraping the DOM.
 
 ## Yandex preview — curl fast path
 
@@ -149,6 +151,60 @@ Useful for **metadata** (title, duration, resolution before committing). But do
 **not** hand `gvideo.eporner.com` to a downloader — that CDN needs a Referer and
 403s without it. Pass the **page URL** to yt-dlp instead; see `video-fetch`.
 
+## JS-rendered feed (SPA) — read the network, not the DOM
+
+Some hosts are apps, not pages: the HTML contains `<video>` elements with a
+`poster` and **no `src`** (JS sets it later), and grepping the HTML for
+`.mp4`/`.m3u8` finds nothing but ad banners. Scraping the DOM here yields posters
+only, and the DOM order is a masonry layout — **not** the feed order.
+
+**Tell the case apart with one curl:** no media URL in the HTML + every `<video>`
+having a poster but no src = SPA. Skip straight to the network.
+
+1. **Cheapest: ask the page what it already fetched.** After load, every request
+   sits in the performance timeline — no hook needed:
+
+   ```js
+   performance.getEntriesByType("resource").map(e => e.name)
+     .filter(u => !/[.](webp|png|jpg|jpeg|svg|css|js|ttf|woff2?)$/.test(u.split("?")[0]))
+   ```
+
+   The feed endpoint is usually in that list. This single call found the API
+   immediately — try it before building anything.
+
+2. **If the request you need fired during page load** (a hook installed
+   afterwards is too late), install it *before* navigation, re-navigate, then
+   read what it captured:
+
+   ```python
+   cdp('Page.addScriptToEvaluateOnNewDocument', source='''
+   window.__reqs=[]; window.__bodies={};
+   const o=XMLHttpRequest.prototype.open, s=XMLHttpRequest.prototype.send;
+   XMLHttpRequest.prototype.open=function(m,u){this.__u=u;window.__reqs.push(m+" "+u);return o.apply(this,arguments);};
+   XMLHttpRequest.prototype.send=function(b){this.addEventListener("load",()=>{try{if(this.responseText.length<200000)window.__bodies[this.__u]=this.responseText;}catch(e){}});return s.apply(this,arguments);};
+   const f=window.fetch;
+   window.fetch=function(u,o){const url=String(u&&u.url?u.url:u);window.__reqs.push("FETCH "+url);const p=f.apply(this,arguments);
+     try{p.then(r=>r.clone().text().then(t=>{if(t.length<200000)window.__bodies[url]=t;}).catch(()=>{}));}catch(e){}return p;};
+   ''')
+   goto_url(page); wait_for_load()
+   ```
+
+   Hooking **after** the page has loaded gives an empty log and looks exactly
+   like "this page makes no requests". That is the trap, not a finding.
+
+3. **Query the endpoint yourself** with curl/urllib once you have its URL. Two
+   checks before trusting it:
+   - **Bump `page_size`.** The site's own value is not a limit — asking for 40
+     when the page requests 30 saves a round trip.
+   - **Prove the order is stable:** issue the same request twice and compare ids.
+     An `algorithm_key` / random-feed parameter means "the first N" is not well
+     defined, and you say so rather than inventing an order.
+
+4. **Filter to the media type asked for before slicing N.** These feeds mix
+   videos with image items whose media field has no video extension. "First 40
+   clips" means 40 *videos* — scan past the images, because counting items
+   drifts the boundary by however many images you passed.
+
 ## VK Video
 
 VK uses a canvas-based player — there is **no `<video>` element** in the DOM, so
@@ -213,6 +269,12 @@ the **page URL**; resolution happens at download time.
    transient error. Mark `skipped` and move on.
 7. **`search_files` with MSYS paths.** It needs `C:/Users/Yuri/...`; a
    `/c/Users/Yuri/...` path silently returns 0 results.
+8. **Expecting the feed in the HTML.** An SPA page has `<video>` with a poster
+   and no `src`; the URLs arrive through a JSON endpoint. Read the network log,
+   not the markup.
+9. **Trusting DOM order as feed order.** A masonry/virtualized grid renders in a
+   different order from the feed and may hold only the visible subset. The
+   endpoint's item order is the source of truth for "first N".
 
 ## Verification
 
