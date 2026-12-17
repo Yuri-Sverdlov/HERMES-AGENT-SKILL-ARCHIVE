@@ -74,14 +74,22 @@ def dump(con, session_id, limit=1400):
 
 
 def last_cron(con):
-    row = con.execute(
-        "SELECT id FROM sessions WHERE id LIKE 'cron_%' ORDER BY started_at DESC LIMIT 1"
-    ).fetchone()
-    if not row:
+    # NB: cron sessions used to have ids like 'cron_<hash>_<ts>', but since
+    # ~2026-10 they are 'local-<hash>' with source='cron'. Filtering by
+    # id LIKE 'cron_%' therefore silently returned a months-old session and
+    # the audit mis-detected the period. Always select by source.
+    rows = con.execute(
+        "SELECT id, started_at FROM sessions WHERE source='cron' "
+        "ORDER BY started_at DESC LIMIT 6"
+    ).fetchall()
+    if not rows:
         print("no cron sessions found")
         return
-    print(f"### previous cron session: {row[0]}\n")
-    dump(con, row[0], limit=2500)
+    print("### recent cron sessions (newest first; row 1 = this very run):")
+    for sid, st in rows:
+        print(f"  {fmt(st):16} {sid}")
+    print(f"\n### previous cron session: {rows[0][0]}  (started {fmt(rows[0][1])})\n")
+    dump(con, rows[0][0], limit=2500)
 
 
 def grep(con, needles, limit=900, roles=("user", "assistant")):
