@@ -147,14 +147,25 @@ python "${HERMES_SKILL_DIR}/scripts/verify_media.py" --dir F:/_DOWNLOADS/batch
 
 It checks each file for a real video stream with dimensions, readable container
 duration, container-vs-stream agreement, leftover `.part` / `.part-FragN.part`
-artifacts, and — decisively — a **full packet walk** comparing decodable
-duration against the header's claim.
+artifacts, and — decisively — a **whole-stream demux** (`ffmpeg -c copy -f null -
+-progress pipe:1`) whose last `out_time_us` is compared against the header's
+claim.
 
 That last check matters: a file cut to a third of its length keeps the original
 header, so container duration still reads the full 600 s, and a mere `-ss` seek
-to the tail **exits 0 and passes**. The packet walk catches it (`partial file`,
-`only 200.0s of 600.0s decodable`). Verified both ways on this box: it flags a
-truncated file and an orphaned `.part`, and passes 10/10 real downloads.
+to the tail **exits 0 and passes**. The demux catches it (`Invalid NAL unit
+size` + `only 18.1s of 30.0s present in the byte stream`). Verified both ways on
+this box against synthetic cuts (60% and 85% of a good file) and 120 real
+downloads.
+
+**Do not measure that duration with `ffprobe -read_intervals 99999%+#1`.** That
+seek expression was in this script until it produced **20 false "truncated"
+verdicts in one 40-file batch**: it reported 23.4 s for a complete 30 s file, and
+returned nothing at all for a 60%-truncated copy — wrong in both directions. If a
+verifier is telling you a source file is broken, prove the verifier on a control
+first (cut a good file to 60% and check it is flagged, then check the good file
+passes). Two files were wrongly reported to the user as broken site-side before
+this was caught.
 
 **Never use a size threshold as an integrity test.** "<100 MB means truncated"
 fails in both directions — it condemns a legitimately short clip (a real 58.8 MB

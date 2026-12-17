@@ -16,7 +16,8 @@ Checks per file (real signals, not size guesses):
   2. container duration is readable  (unreadable => truncated/incomplete moov)
   3. duration vs stream duration agree within tolerance
   4. no leftover .part / .part-FragN.part sibling (download still unfinished)
-  5. decode probe of the LAST seconds — catches tail truncation that metadata hides
+  5. tail decode PLUS a whole-stream demux — the demuxed duration is compared
+     against the container's claim, which is what catches a killed download
 
 Requires ffprobe/ffmpeg on PATH.
 """
@@ -80,14 +81,22 @@ TRUNCATION_MARKERS = (
 
 
 def packet_scan(path):
-    """Walk every video packet and report readable-vs-expected duration.
+    """Measure how much of the byte stream is really present.
 
-    This is the check that actually catches a killed download: a file cut to
-    a third of its length keeps the original header (so container duration
-    still reads 600 s) but only decodes a third of the packets, and ffprobe
-    emits "partial file" on stderr.
+    Returns (packets, demuxed_duration_or_None, truncation_errors[]).
 
-    Returns (packets, readable_duration_or_None, truncation_errors[]).
+    The duration comes from demuxing the whole stream with `-c copy` (no
+    decoding, ~7x faster than a full decode) and reading the last
+    `out_time_us` from `-progress`: unlike the container header, it can only
+    reach as far as real bytes exist. Verified on a 30 s clip cut to 60% and
+    to 85% — reported 18.1 s and 25.6 s respectively, against a header that
+    still claimed 30.0 s.
+
+    Do NOT measure this with `ffprobe -read_intervals 99999%+#1`. That seek
+    expression is unreliable on real files, and it errs in BOTH directions:
+    on a complete 30 s mp4 it returned 23.4 s (false "truncated"), and on the
+    60%-truncated copy it returned nothing at all (false pass). It produced 22
+    false positives in one 40-file batch before being replaced.
     """
     code, out, err = run([
         "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
@@ -101,23 +110,23 @@ def packet_scan(path):
         except (ValueError, IndexError):
             packets = None
 
-    low = (err or "").lower()
-    errors = sorted({m for m in TRUNCATION_MARKERS if m in low})
-
-    # Longest decodable timestamp — independent of the header's claim.
-    code2, out2, _ = run([
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "packet=pts_time", "-read_intervals", "99999%+#1",
-        "-of", "default=noprint_wrappers=1:nokey=1", path,
-    ])
+    p = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path, "-c", "copy", "-f", "null", "-",
+         "-progress", "pipe:1"],
+        capture_output=True, text=True,
+    )
     readable = None
-    if out2:
-        vals = [v for v in (x.strip() for x in out2.splitlines()) if v and v != "N/A"]
-        if vals:
-            try:
-                readable = float(vals[-1])
-            except ValueError:
-                readable = None
+    for line in p.stdout.splitlines():
+        if line.startswith("out_time_us="):
+            v = line.split("=", 1)[1].strip()
+            if v and v != "N/A":
+                try:
+                    readable = float(v) / 1e6
+                except ValueError:
+                    pass
+
+    low = ((err or "") + " " + (p.stderr or "")).lower()
+    errors = sorted({m for m in TRUNCATION_MARKERS if m in low})
     return packets, readable, errors
 
 
@@ -205,27 +214,30 @@ def verify(path):
         r["status"] = "BAD"
         r["reasons"].append(f"tail decode failed — file is truncated ({derr.splitlines()[:1]})")
 
-    # Full packet walk. This is the check that catches a killed download whose
-    # header still advertises the original duration: `-ss` past the real end
-    # exits 0, so seeking alone is not enough.
+    # Whole-stream demux. This is the check that catches a killed download
+    # whose header still advertises the original duration: `-ss` past the real
+    # end exits 0, so seeking alone is not enough — a copy truncated to 60%
+    # passes the tail seek and still reports its original 30 s in the header.
     packets, readable, terrs = packet_scan(path)
     if packets is not None:
         r["video_packets"] = packets
     if readable is not None:
-        r["readable_duration_s"] = round(readable, 2)
+        r["demuxed_duration_s"] = round(readable, 2)
     if terrs:
         r["status"] = "BAD"
         r["reasons"].append(
             f"byte stream ends early — ffprobe reports {terrs} (truncated download)"
         )
     if dur and readable is not None and readable > 0:
-        # Decodable content materially shorter than the header's claim.
+        # Demuxed content materially shorter than the header's claim.
+        # Tolerance is deliberately tight: a 30 s clip cut to 85% is 4.5 s
+        # short, and 5 s of slack (the old value) waved it through.
         shortfall = dur - readable
-        if shortfall > max(5.0, 0.05 * dur):
+        if shortfall > max(2.0, 0.03 * dur):
             r["status"] = "BAD"
             r["reasons"].append(
-                f"only {readable:.1f}s of {dur:.1f}s decodable "
-                f"({100.0 * readable / dur:.0f}% present) — truncated"
+                f"only {readable:.1f}s of {dur:.1f}s present in the byte stream "
+                f"({100.0 * readable / dur:.0f}%) — truncated"
             )
 
     if dur and dur > 0:
