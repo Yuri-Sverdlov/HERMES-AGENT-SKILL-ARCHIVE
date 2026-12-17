@@ -27,6 +27,7 @@ Referer/tokens that raw curl/aria2c cannot.
 | reddit.com/user/<u> | list via Arctic Shift API → `i.redd.it` straight into aria2c | reddit 403s this IP, even in a real browser. See section below |
 | redgifs.com | JSON API: temp token → `/v2/users/<u>/search` → `media.redgifs.com/<Slug>.mp4` into aria2c | hd URL is permanent and unsigned; no Referer, no login. See section below |
 | erome.com | `yt-dlp -g` then check Range | album pages carry many items |
+| easyoff.xyz (`cdn.easyoff.ai`) | feed JSON: `/api/home/cached-generation-template-list?page=N&page_size=40&status=published&keyword_card_tag=trending_b` | **not a tube site** — NSFW AI-video gallery (Nuxt SPA). Items carry `output_media` = direct GCS mp4 (no Referer, no signing, Range 206). See section below |
 | ok.ru | `yt-dlp "<page-url>"` | usually works unmodified |
 
 ## CDN performance (measured on this box)
@@ -167,7 +168,39 @@ ignore it), and `urls.{hd,sd,silent,poster,thumbnail}`.
   ffprobe round-trip, no per-file yt-dlp probe.
 - yt-dlp also has a RedGifs extractor (`redgifs.com/watch/<id>` page URL) — use
   it for a single file; use the API for a whole creator.
-- Output dir convention on this box: `G:\_DOWNLOADS\redgifs-<user>`.
+- Output dir convention on this box: `G:/_DOWNLOADS/redgifs-<user>`.
+
+### easyoff.xyz — NSFW AI-video gallery (not a tube site)
+
+`easyoff.xyz` is a Nuxt SPA for AI *generation*; the home page is a masonry
+"Explore inspiration" gallery whose items are **generation templates**. There is
+no `<video src>` in the HTML — the waterfall is fed by one JSON endpoint, found
+by hooking `fetch`/`XHR` before navigation (JS sets the srcs, so DOM scraping
+alone yields posters only):
+
+```
+https://easyoff.xyz/api/home/cached-generation-template-list
+    ?page=N&page_size=40&status=published&keyword_card_tag=trending_b&refresh=true
+```
+
+- Returns `{code, message, data:{items[], total, page, page_size, algorithm_key}}`.
+  `page_size=40` is accepted even though the page itself requests 30; `total` was 9866.
+- Order is **stable** across identical requests (verified: same 40 ids twice), so
+  "first N" is well defined. Pagination UI shows 1–329 pages.
+- Per item: `id`, `template_name`, `duration`, `content_info{width,height}`,
+  `output_type`, and **`output_media` = the mp4 URL** on `cdn.easyoff.ai`.
+- **`output_media` is not always a video.** Image templates ("Edit Image",
+  "Text to Image", "Blowjob v1", …) carry a non-`.mp4` `output_media`. Filter on
+  `.mp4` / `output_type` — counting *items* instead of *videos* drifts the boundary.
+- The mp4s are plain **Google Cloud Storage** objects: no Referer, no cookies, no
+  signing, no expiry, `accept-ranges: bytes` (206). Straight into `yt-dlp` (or
+  aria2c `-x 8`); files are small (1–36 MB, 5–62 s).
+- **A truncated file here is the site's, not yours.** Template
+  `genspicy/ANYWHERE_WILL_DO-60s.mp4` verifies `BAD — only 50.0s of 60.0s
+  decodable` while two independent downloads return byte-identical files matching
+  the server's `x-goog-stored-content-length`. Re-downloading cannot fix it —
+  report a broken source instead of retrying.
+- Output dir convention on this box: `G:\_DOWNLOADS\easyoff`.
 
 ### Yandex Video
 **Not a host.** `yandex.ru/video/preview/<ID>` is a pointer whose HTML names the
