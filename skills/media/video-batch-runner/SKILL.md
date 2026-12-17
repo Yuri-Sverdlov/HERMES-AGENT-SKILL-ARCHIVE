@@ -77,6 +77,12 @@ python "$B" run    --out F:/_DOWNLOADS/batch --concurrency 3        # idempotent
 python "$B" verify --out F:/_DOWNLOADS/batch                        # final table
 ```
 
+`init` from a `--urls-file` is for **dumps** (pasted lists, link soups). When you
+already hold structured records — a JSON feed that gives each item a title, a
+media URL and an id — write `manifest.jsonl` **directly** in the same schema and
+run `run`/`verify` unchanged: same idempotency, but `dest` names stay readable
+and in feed order instead of being guessed from the URL.
+
 `init` prints **`recovered URLs: N`** — that is the count to state back to the
 user before downloading. Pass host flags through with `--ytdlp-args "-N 8"`
 (see `video-fetch`); YouTube is auto-capped at 2 concurrent regardless of
@@ -177,6 +183,13 @@ Then, separately, `failed` and `skipped` items with their reasons. Clean up
    a clean run beats resuming fragmented HLS.
 7. **Background-first, always.** Even a single throttled item eats the 300 s
    foreground timeout and dies, taking yt-dlp with it.
+8. **Telling a broken source from a broken download before retrying.** Re-fetch
+   the item to a throwaway probe path and compare its byte size with the server's
+   own `Content-Length` (`x-goog-stored-content-length` on GCS-backed CDNs).
+   Identical size **and** the verifier still failing means the origin file itself
+   is truncated — mark `failed` with that reason and tell the user; retrying
+   downloads the same broken bytes. Only a *smaller* local file than the server
+   advertises is your transfer's fault.
 
 ## Already-have check and collection-scale dedupe
 
