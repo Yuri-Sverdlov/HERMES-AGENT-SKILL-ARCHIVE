@@ -28,6 +28,7 @@ Referer/tokens that raw curl/aria2c cannot.
 | redgifs.com | JSON API: temp token → `/v2/users/<u>/search` → `media.redgifs.com/<Slug>.mp4` into aria2c | hd URL is permanent and unsigned; no Referer, no login. See section below |
 | erome.com | `yt-dlp -g` then check Range | album pages carry many items |
 | easyoff.xyz (`cdn.easyoff.ai`) | feed JSON: `/api/home/cached-generation-template-list?page=N&page_size=40&status=published&keyword_card_tag=trending_b` | **not a tube site** — NSFW AI-video gallery (Nuxt SPA). Items carry `output_media` = direct GCS mp4 (no Referer, no signing, Range 206). See section below |
+| gen.porn (`i.fluxnsfw.ai`) | browser with `Network.setUserAgentOverride`, click `[data-testid=home-tab-shorts]`, take `<video>` in DOM order | automation browser gets **403** without the UA override; curl works. See section below |
 | ok.ru | `yt-dlp "<page-url>"` | usually works unmodified |
 
 ## CDN performance (measured on this box)
@@ -195,20 +196,60 @@ https://easyoff.xyz/api/home/cached-generation-template-list
 - The mp4s are plain **Google Cloud Storage** objects: no Referer, no cookies, no
   signing, no expiry, `accept-ranges: bytes` (206). Straight into `yt-dlp` (or
   aria2c `-x 8`); files are small (1–36 MB, 5–62 s).
-- **A truncated file here is the site's, not yours.** Measured over 80 templates
-  (first 80 videos of the feed): **2 were broken at the source** —
-  `genspicy/ANYWHERE_WILL_DO-60s.mp4` (50.0s of 60.0s decodable) and
-  `genspicy/Sofa_with_multiple_positions.mp4` (4.3s of 11.0s). Both times an
-  independent re-download returned a byte-identical file whose size **equals the
-  server's `Content-Length` / `x-goog-stored-content-length`** — i.e. the bad tail
-  was uploaded that way. Re-downloading cannot fix it: report a broken source
-  instead of retrying, and never read `yt-dlp`'s `rc=0` as success (the
-  truncated `ANYWHERE WILL DO` download exited 0).
+- **Don't call an origin file broken before the checker is proven.** Two easyoff
+  files a verifier flagged as truncated (`genspicy/ANYWHERE_WILL_DO-60s.mp4`,
+  `genspicy/Sofa_with_multiple_positions.mp4`) were **complete**: a whole-stream
+  demux reported 60.0 s and 11.0 s and `ffmpeg -i f -f null -` decoded them with
+  zero errors. The verdicts came from `verify_media.py`'s old
+  `ffprobe -read_intervals 99999%+#1` heuristic, which is unreliable in both
+  directions (see that script). Before telling the user a source is bad, confirm
+  with a demux — a false "truncated" costs them a good file.
 - Feed paging for a long run: `page_size=40` ≈ **51 feed items per 40 videos**
   (11 image templates in the first 120 items). Dedupe new pages against the URLs
   already in `manifest.jsonl`, not against a remembered index — that is what makes
   "next 40" exact.
 - Output dir convention on this box: `G:/_DOWNLOADS/easyoff` (80 files, 354 MiB).
+
+### gen.porn — NSFW AI generator, Shorts feed (Next.js SPA)
+
+A generation site (`gen.porn/ru`, canonical `ru.gen.porn`) whose public video
+content is the **Shorts feed** on the home page — not a tube site either.
+
+- **The automation browser gets 403** (`Доступ к gen.porn запрещен ... HTTP
+  ERROR 403`) while plain curl on the same PC returns 200. Fix: override the UA
+  over CDP *before* navigating, then the page loads normally:
+
+  ```python
+  cdp('Network.enable')
+  cdp('Network.setUserAgentOverride',
+      userAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      acceptLanguage="ru-RU,ru;q=0.9,en;q=0.8", platform="Win32")
+  goto_url("https://gen.porn/ru")
+  ```
+
+- The home page renders tabs (`[data-testid="home-tab-video|shorts|anime|..."]`).
+  Clicking **Shorts** mounts the feed: ~414 `<video>` cards, each a
+  `div[data-short-id="<slug>"]` whose `<video src>` is the clip and
+  `poster` its thumbnail. Read the order straight from the DOM — the cards carry
+  their slug, so `[...document.querySelectorAll("video")]` in DOM order *is* the
+  feed order (grid, not masonry).
+- Media lives on `i.fluxnsfw.ai` (Cloudflare): direct mp4, `206` on Range, no
+  Referer, no cookies, no signing. Files are 1–33 MB, ~5–30 s.
+- Paths in use: `demo/<slug>-<date>.mp4`, `demo-asian/<slug>-asian-<date>.mp4`
+  (CJK variant of the same scene), `demo-candidates/`, `demo-input-videos/`,
+  `demo-review/`, `demo-girls/` (posters), `demo-posters/`. Keep the `?v=...`
+  query string — it is part of the URL.
+- The clip **catalog** (slug, label, prompt, `demoUrl`, `asianDemoUrl`) is
+  embedded in the JS chunk `/_next/static/chunks/6102-*.js` (~1.9 MB, ~1048
+  unique mp4 refs) — useful to resolve a slug without the browser, but DOM order
+  is what the user sees.
+- The first 7 feed cards are tool promos (Seedance 2.0, Kling first/last, Train
+  Lore, homemade-sofa, seedance-extend, prompt-to-audio, nude) — they are real
+  videos in the same feed, not ads.
+- `/ru/shorts`, `/ru/video`, `/ru/explore` are **404**; `sitemap.xml` lists only
+  `/c/<character>` pages (~1000) — no video URLs there.
+- Output dir convention on this box: `G:/_DOWNLOADS/genporn` (40 files, 770 MiB).
 
 ### Yandex Video
 **Not a host.** `yandex.ru/video/preview/<ID>` is a pointer whose HTML names the
