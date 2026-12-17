@@ -195,12 +195,20 @@ https://easyoff.xyz/api/home/cached-generation-template-list
 - The mp4s are plain **Google Cloud Storage** objects: no Referer, no cookies, no
   signing, no expiry, `accept-ranges: bytes` (206). Straight into `yt-dlp` (or
   aria2c `-x 8`); files are small (1–36 MB, 5–62 s).
-- **A truncated file here is the site's, not yours.** Template
-  `genspicy/ANYWHERE_WILL_DO-60s.mp4` verifies `BAD — only 50.0s of 60.0s
-  decodable` while two independent downloads return byte-identical files matching
-  the server's `x-goog-stored-content-length`. Re-downloading cannot fix it —
-  report a broken source instead of retrying.
-- Output dir convention on this box: `G:\_DOWNLOADS\easyoff`.
+- **A truncated file here is the site's, not yours.** Measured over 80 templates
+  (first 80 videos of the feed): **2 were broken at the source** —
+  `genspicy/ANYWHERE_WILL_DO-60s.mp4` (50.0s of 60.0s decodable) and
+  `genspicy/Sofa_with_multiple_positions.mp4` (4.3s of 11.0s). Both times an
+  independent re-download returned a byte-identical file whose size **equals the
+  server's `Content-Length` / `x-goog-stored-content-length`** — i.e. the bad tail
+  was uploaded that way. Re-downloading cannot fix it: report a broken source
+  instead of retrying, and never read `yt-dlp`'s `rc=0` as success (the
+  truncated `ANYWHERE WILL DO` download exited 0).
+- Feed paging for a long run: `page_size=40` ≈ **51 feed items per 40 videos**
+  (11 image templates in the first 120 items). Dedupe new pages against the URLs
+  already in `manifest.jsonl`, not against a remembered index — that is what makes
+  "next 40" exact.
+- Output dir convention on this box: `G:/_DOWNLOADS/easyoff` (80 files, 354 MiB).
 
 ### Yandex Video
 **Not a host.** `yandex.ru/video/preview/<ID>` is a pointer whose HTML names the
