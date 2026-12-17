@@ -170,9 +170,10 @@ Then, separately, `failed` and `skipped` items with their reasons. Clean up
 3. **Never judge integrity by a size threshold.** "<100 MB = truncated" ships
    false verdicts both ways: it condemns a legitimately short clip (a real
    58.8 MB / 600 s file verifies clean on this box) and passes a truncated
-   500 MB file. The verifier's packet walk is the real test — a file cut to a
-   third keeps its original header, so container duration still reads full and a
-   tail-seek check **exits 0 and passes**.
+   500 MB file. The verifier's whole-stream demux is the real test — a file cut
+   to a third keeps its original header, so container duration still reads full
+   and a tail-seek check **exits 0 and passes**. And prove the verifier itself on
+   a synthetic cut before using its verdict against a host (see pitfall 9).
 4. **Report measured values.** Give the user ffprobe's resolution and duration,
    not the quality you hoped yt-dlp picked.
 5. **Before killing a slow item, diagnose it.** Stat the `.part` twice 30–60 s
@@ -190,6 +191,13 @@ Then, separately, `failed` and `skipped` items with their reasons. Clean up
    is truncated — mark `failed` with that reason and tell the user; retrying
    downloads the same broken bytes. Only a *smaller* local file than the server
    advertises is your transfer's fault.
+9. **A failing verifier is not evidence about the source until the verifier is
+   proven.** In one 40-file batch `verify_media.py` false-flagged 20 *complete*
+   files as truncated, and two such verdicts were reported to the user as the
+   site's fault before the checker itself was questioned. Control test before
+   blaming anyone: cut a known-good file to ~60% (`open(f,'wb').write(raw[:int(len(raw)*0.6)])`)
+   and confirm the checker flags it, then confirm the intact file passes. Both
+   halves must hold, or the verdict is worthless.
 
 ## Already-have check and collection-scale dedupe
 
